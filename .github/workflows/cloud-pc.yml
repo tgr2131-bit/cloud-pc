@@ -45,16 +45,27 @@ jobs:
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
+          $ProgressPreference = 'SilentlyContinue'
           $installer = Join-Path $env:RUNNER_TEMP 'rustdesk-1.5.3-x86_64.exe'
-          Invoke-WebRequest -Uri 'https://github.com/rustdesk/rustdesk/releases/download/1.5.3/rustdesk-1.5.3-x86_64.exe' -OutFile $installer
-          Start-Process -FilePath $installer -ArgumentList '--silent-install' -Wait
+          Write-Host 'Downloading RustDesk...'
+          curl.exe -L --fail --retry 2 -o $installer 'https://github.com/rustdesk/rustdesk/releases/download/1.5.3/rustdesk-1.5.3-x86_64.exe'
+          if (-not (Test-Path $installer)) { throw 'RustDesk download failed.' }
+          Write-Host 'Download done, installing...'
+          $proc = Start-Process -FilePath $installer -ArgumentList '--silent-install' -PassThru
+          if (-not $proc.WaitForExit(180000)) { $proc | Stop-Process -Force -ErrorAction SilentlyContinue; throw 'RustDesk installer did not finish in 3 minutes.' }
+          if ($proc.ExitCode -ne 0) { Write-Host "Installer exited with code $($proc.ExitCode), checking files..." }
           $rd = Join-Path $env:ProgramFiles 'RustDesk\rustdesk.exe'
           for ($i = 0; $i -lt 12 -and -not (Test-Path $rd); $i++) { Start-Sleep -Seconds 5 }
           if (-not (Test-Path $rd)) { throw 'RustDesk did not install.' }
+          Write-Host 'Installed, starting service...'
           Start-Service RustDesk -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 10
+          $running = $false
+          for ($i = 0; $i -lt 6 -and -not $running; $i++) { $svc = Get-Service RustDesk -ErrorAction SilentlyContinue; if ($svc -and $svc.Status -eq 'Running') { $running = $true } else { Start-Sleep -Seconds 5 } }
+          if (-not $running) { throw 'RustDesk service did not start.' }
+          Write-Host 'Setting password...'
           & $rd --password $env:RD_PASSWORD
           Start-Sleep -Seconds 5
+          Write-Host 'Getting RustDesk ID...'
           $id = ''
           for ($i = 0; $i -lt 10 -and [string]::IsNullOrWhiteSpace($id); $i++) { $id = (& $rd --get-id).Trim(); if ([string]::IsNullOrWhiteSpace($id)) { Start-Sleep -Seconds 5 } }
           if ([string]::IsNullOrWhiteSpace($id)) { throw 'RustDesk installed but no ID was assigned.' }
