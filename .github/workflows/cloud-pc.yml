@@ -1,0 +1,80 @@
+# Clean Cloud PC workflow (RustDesk-only) — written from scratch for this setup.
+# No Tailscale: the cloud PC is reached through RustDesk's own public servers
+# using its RustDesk ID, so no VPN or auth key is needed.
+# Everything below is visible: no hidden packages, no encoded payloads.
+# Downloads only:
+#   - RustDesk 1.5.3, official release: https://github.com/rustdesk/rustdesk/releases/download/1.5.3/rustdesk-1.5.3-x86_64.exe
+# Secrets (never printed to the log; GitHub masks secret values automatically):
+#   - RUSTDESK_PASSWORD  : your chosen password, at least 12 characters
+# The run prints the RustDesk ID. Connect from your phone with the RustDesk app
+# using that ID and the RUSTDESK_PASSWORD password.
+# NOTE: the RustDesk ID appears in this public repository's run logs. The ID alone
+# cannot open a connection — the password is required, and it is never printed.
+name: Cloud PC - Windows 2022 (RustDesk-only)
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: 'Session duration after setup (15-300 minutes)'
+        required: true
+        default: '120'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cloud-pc
+  cancel-in-progress: false
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Validate settings
+        env:
+          MINUTES: ${{ inputs.session_minutes }}
+          RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+        run: |
+          $minutes = 0
+          if (-not [int]::TryParse($env:MINUTES, [ref]$minutes) -or $minutes -lt 15 -or $minutes -gt 300) { throw 'Session duration must be an integer from 15 to 300.' }
+          if ($env:RD_PASSWORD.Length -lt 12 -or $env:RD_PASSWORD -match '[\r\n]') { throw 'Add RUSTDESK_PASSWORD: at least 12 characters, no line breaks.' }
+          Write-Host 'Settings OK.'
+      - name: Install RustDesk and set password
+        env:
+          RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'rustdesk-1.5.3-x86_64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/rustdesk/rustdesk/releases/download/1.5.3/rustdesk-1.5.3-x86_64.exe' -OutFile $installer
+          Start-Process -FilePath $installer -ArgumentList '--silent-install' -Wait
+          $rd = Join-Path $env:ProgramFiles 'RustDesk\rustdesk.exe'
+          for ($i = 0; $i -lt 12 -and -not (Test-Path $rd); $i++) { Start-Sleep -Seconds 5 }
+          if (-not (Test-Path $rd)) { throw 'RustDesk did not install.' }
+          Start-Service RustDesk -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 10
+          & $rd --password $env:RD_PASSWORD
+          Start-Sleep -Seconds 5
+          $id = ''
+          for ($i = 0; $i -lt 10 -and [string]::IsNullOrWhiteSpace($id); $i++) { $id = (& $rd --get-id).Trim(); if ([string]::IsNullOrWhiteSpace($id)) { Start-Sleep -Seconds 5 } }
+          if ([string]::IsNullOrWhiteSpace($id)) { throw 'RustDesk installed but no ID was assigned.' }
+          Write-Host "RustDesk ID: $id"
+          Write-Host 'Connect with the RustDesk app using the ID above and the RUSTDESK_PASSWORD password.'
+      - name: Session - connect now
+        env:
+          MINUTES: ${{ inputs.session_minutes }}
+        run: |
+          Write-Host 'Cloud PC is running.'
+          Write-Host 'Open the RustDesk app on your phone, enter the RustDesk ID from the previous step, and enter the RUSTDESK_PASSWORD password.'
+          $end = (Get-Date).AddMinutes([int]$env:MINUTES)
+          while ((Get-Date) -lt $end) {
+            $remaining = [math]::Ceiling(($end - (Get-Date)).TotalMinutes)
+            Write-Host "Session remaining: $remaining minutes. Download your files before the session ends."
+            Start-Sleep -Seconds ([math]::Min(60, [math]::Max(1, ($end - (Get-Date)).TotalSeconds)))
+          }
+      - name: Disconnect and clean up
+        if: always()
+        run: |
+          Stop-Service RustDesk -Force -ErrorAction SilentlyContinue
+          Write-Host 'Session ended. The hosted runner and its files are temporary.'
+          exit 0
