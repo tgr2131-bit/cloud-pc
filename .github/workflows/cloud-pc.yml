@@ -67,8 +67,17 @@ jobs:
           Start-Sleep -Seconds 5
           Write-Host 'Getting RustDesk ID...'
           $id = ''
-          for ($i = 0; $i -lt 10 -and [string]::IsNullOrWhiteSpace($id); $i++) { $id = (& $rd --get-id).Trim(); if ([string]::IsNullOrWhiteSpace($id)) { Start-Sleep -Seconds 5 } }
-          if ([string]::IsNullOrWhiteSpace($id)) { throw 'RustDesk installed but no ID was assigned.' }
+          $idFile = Join-Path $env:RUNNER_TEMP 'rd-id.txt'
+          $errFile = Join-Path $env:RUNNER_TEMP 'rd-id-err.txt'
+          for ($i = 0; $i -lt 10 -and [string]::IsNullOrWhiteSpace($id); $i++) {
+            Remove-Item $idFile -ErrorAction SilentlyContinue
+            Remove-Item $errFile -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath $rd -ArgumentList '--get-id' -RedirectStandardOutput $idFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+            if (-not $p.WaitForExit(15000)) { $p | Stop-Process -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $idFile) { $id = (Get-Content $idFile | Where-Object { $_ -match '^\d{6,}$' } | Select-Object -First 1) }
+            if ([string]::IsNullOrWhiteSpace($id)) { Start-Sleep -Seconds 5 }
+          }
+          if ([string]::IsNullOrWhiteSpace($id)) { if (Test-Path $idFile) { Write-Host 'Last ID output:'; Get-Content $idFile }; throw 'RustDesk installed but no ID was assigned.' }
           Write-Host "RustDesk ID: $id"
           Write-Host 'Connect with the RustDesk app using the ID above and the RUSTDESK_PASSWORD password.'
       - name: Session - connect now
